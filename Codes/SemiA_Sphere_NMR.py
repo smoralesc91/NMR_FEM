@@ -114,11 +114,14 @@ def NMR_SemiA_sphere(
     D = float(diffusion)
     if D <= 0.0:
         raise ValueError("`diffusion` must be > 0 for the BT spherical model.")
+    rho_val = float(rho)
+    if rho_val < 0.0:
+        raise ValueError("`rho` must be >= 0.")
     invT2B = 0.0 if (T2B is None or T2B <= 0.0) else 1.0 / float(T2B)
 
     # --- Geometry and κ
     V = (4.0 / 3.0) * np.pi * R**3
-    kappa = R * float(rho) / D
+    kappa = R * rho_val / D
 
     # --- Equilibrium magnetization M0 (absolute scaling, optional)
     try:
@@ -126,41 +129,45 @@ def NMR_SemiA_sphere(
     except Exception:
         M0 = 1.0
 
-    # --- Eigenvalues ε_n
-    eps = _find_roots_bracketed(kappa, n_terms=n_terms)
-
-    # --- Modal times T_n
-    Tn = 1.0 / (D * (eps**2) / R**2 + invT2B)
-
-    # --- Modal amplitudes A_n
-    sin_eps, cos_eps = np.sin(eps), np.cos(eps)
-    num = (sin_eps - eps * cos_eps) ** 2
-    denom = eps**3 * (eps - sin_eps * cos_eps)
-    An = 6.0 * num / denom
-
     # --- Time grid
     nt = int(round((t_f - t_0) / dt)) + 1
     if nt < 2:
         raise ValueError("Time grid must contain at least 2 points. Check t_0, t_f, dt.")
     t = np.linspace(t_0, t_f, nt)
 
-    # --- Time evaluation (with optional tqdm)
-    use_tqdm = False
-    if progress:
-        try:
-            from tqdm import tqdm
-            use_tqdm = True
-        except Exception:
-            use_tqdm = False
-
-    if use_tqdm:
-        mag_amounts = np.empty(nt, dtype=float)
-        iterator = tqdm(range(nt), desc="Semi-analytic", unit="step", total=nt)
-        for i in iterator:
-            mag_amounts[i] = M0 * np.sum(An * np.exp(-(t[i] - t_0) / Tn))
+    # --- Eigenvalues ε_n, modal times T_n, modal amplitudes A_n, and signal
+    if kappa == 0.0:
+        # Pure bulk relaxation (no surface sink): uniform single mode ε_1 = 0, A_1 = 1
+        eps = np.array([0.0], dtype=float)
+        Tn = np.array([np.inf if invT2B == 0.0 else 1.0 / invT2B], dtype=float)
+        An = np.array([1.0], dtype=float)
+        mag_amounts = M0 * np.exp(-(t - t_0) * invT2B)
     else:
-        decay = np.exp(-np.outer(t - t_0, 1.0 / Tn))
-        mag_amounts = M0 * (decay @ An)
+        eps = _find_roots_bracketed(kappa, n_terms=n_terms)
+        Tn = 1.0 / (D * (eps**2) / R**2 + invT2B)
+
+        sin_eps, cos_eps = np.sin(eps), np.cos(eps)
+        num = (sin_eps - eps * cos_eps) ** 2
+        denom = eps**3 * (eps - sin_eps * cos_eps)
+        An = 6.0 * num / denom
+
+        # --- Time evaluation (with optional tqdm)
+        use_tqdm = False
+        if progress:
+            try:
+                from tqdm import tqdm
+                use_tqdm = True
+            except Exception:
+                use_tqdm = False
+
+        if use_tqdm:
+            mag_amounts = np.empty(nt, dtype=float)
+            iterator = tqdm(range(nt), desc="Semi-analytic", unit="step", total=nt)
+            for i in iterator:
+                mag_amounts[i] = M0 * np.sum(An * np.exp(-(t[i] - t_0) / Tn))
+        else:
+            decay = np.exp(-np.outer(t - t_0, 1.0 / Tn))
+            mag_amounts = M0 * (decay @ An)
 
     # --- Absolute amount vs. volume-averaged
     if volume_:

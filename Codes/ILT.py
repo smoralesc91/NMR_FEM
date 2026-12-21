@@ -10,13 +10,13 @@ Laplace tranform using Contin  algorithm [1]
 Original code was rewritten in python by caizkun.
 """
 
-__version__ = "1.0"
+__version__ = "1.1"
 
 #Solver for Least Distance Programming (LDP) with constraint.
 def ldp(G, h):
     m, n = G.shape
     if m != h.shape[0]:
-        print ('\nError in ldp(): input G and h have different dimensions!')
+        raise ValueError("Error in ldp(): input G and h have different dimensions!")
 
     E = np.concatenate((G.T, h.reshape(1, m)))
     f = np.zeros(n+1)
@@ -27,17 +27,16 @@ def ldp(G, h):
     r = np.dot(E, u) - f
 
     if np.linalg.norm(r) == 0:
-        print ('\nError in ldp(): solution is incompatible with inequality!')
-    else:
-        x = -r[0:-1]/r[-1]
+        raise ValueError("Error in ldp(): solution is incompatible with inequality!")
+    x = -r[0:-1]/r[-1]
     return x
 
 #Inverse Laplace Transform
 def ilt(t, F, bound, Nz, alpha, normed=False):
     if len(t) != len(F):
-        print ('Error in ilt(): array t has different dimension from array F!')
+        raise ValueError("Error in ilt(): array t has different dimension from array F!")
     if len(F) < Nz:
-        print ('Error in ilt(): Nz is expected smaller than the dimension of F!')
+        raise ValueError("Error in ilt(): Nz must be less than or equal to the dimension of F!")
 
     h = np.log(bound[1]/bound[0])/(Nz - 1)     
     z = bound[0]*np.exp(np.arange(Nz)*h)       

@@ -6,7 +6,7 @@ import numpy as np
 import ufl
 import time
 from dolfinx import mesh, fem, io
-from dolfinx.fem.petsc import LinearProblem
+from dolfinx.fem.petsc import assemble_matrix, assemble_vector
 from mpi4py import MPI
 from petsc4py import PETSc
 import warnings
@@ -99,7 +99,7 @@ def BT_fenicsx_decay_profile(R_phys=100.0e-6,
     
     Example
     -------
-    >>> results = BT_fenicsx(R_phys=50e-6, T2B_phys=1.0, verbose=False)
+    >>> results = BT_fenicsx_decay_profile(R_phys=50e-6, T2B_phys=1.0, verbose=False)
     >>> signal = results['signal']
     >>> time = results['time']
     
@@ -262,111 +262,150 @@ def BT_fenicsx_decay_profile(R_phys=100.0e-6,
             print(f"Normalization: Analytical factor 3/R³ = {norm_factor:.6f}")
 
     # ==========================================================================
-    # 7. VARIATIONAL FORMULATION (BACKWARD EULER TIME DISCRETIZATION)
+    # 7. VARIATIONAL FORMULATION & PRE-ASSEMBLY (BACKWARD EULER)
     # ==========================================================================
     # Dimensionless Bloch-Torrey equation in spherical coordinates:
     # ∂M/∂τ - ∇²M + M = 0
     # Robin BC: ∂M/∂n + αM = 0 at r = φ_R
     # Spherical Jacobian: r² included in all volume integrals
 
-    F_lhs = (u * v * phi**2 * dx +
-             dt * ufl.dot(ufl.grad(u), ufl.grad(v)) * phi**2 * dx +
-             dt * u * v * phi**2 * dx +
-             dt * alpha * phi_R**2 * u * v * ds(1))
+    a = (u * v * phi**2 * dx +
+         dt * ufl.dot(ufl.grad(u), ufl.grad(v)) * phi**2 * dx +
+         dt * u * v * phi**2 * dx +
+         dt * alpha * phi_R**2 * u * v * ds(1))
 
-    F_rhs = u_n * v * phi**2 * dx
+    m_form = u * v * phi**2 * dx
+    w_form = v * phi**2 * dx
 
-    # Configure linear solver
-    solver_options = get_solver_options(SOLVER_TYPE)
-    problem = LinearProblem(F_lhs, F_rhs,
-                            petsc_options_prefix="solver",
-                            petsc_options=solver_options)
+    bilinear_form = fem.form(a)
+    mass_form = fem.form(m_form)
+    weight_form = fem.form(w_form)
 
-    # ==========================================================================
-    # 8. TIME INTEGRATION LOOP
-    # ==========================================================================
-    duration_tau = TAU_FINAL - TAU_START
-    steps = int(np.round(duration_tau / DT_VAL))
+    A = assemble_matrix(bilinear_form)
+    A.assemble()
 
-    results_time = []
-    results_tau = []
-    results_signal = []
+    M = assemble_matrix(mass_form)
+    M.assemble()
 
-    # Compute initial signal (integrated magnetization)
-    vol_int_0 = fem.assemble_scalar(fem.form(u_n * phi**2 * dx))
-    vol_int_0 = comm.allreduce(vol_int_0, op=MPI.SUM)
-    signal_0 = norm_factor * vol_int_0
+    weight_vec = assemble_vector(weight_form)
+    weight_vec.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
 
-    # Verify initial normalization
-    if comm.rank == 0 and abs(signal_0 - 1.0) > 1e-10:
-        warnings.warn(f"Initial signal = {signal_0:.10f}, not 1.0. "
-                     f"Difference: {signal_0-1.0:.2e}")
+    b = A.createVecLeft()
+    solver = None
 
-    results_time.append(t_start)
-    results_tau.append(TAU_START)
-    results_signal.append(signal_0)
+    try:
+        # Configure persistent direct LU solver once
+        solver = PETSc.KSP().create(domain.comm)
+        solver.setOperators(A)
+        solver.setType(PETSc.KSP.Type.PREONLY)
+        solver.getPC().setType(PETSc.PC.Type.LU)
 
-    if verbose and comm.rank == 0:
-        print("=" * 75)
-        print(f"SIMULATION STARTED | Steps: {steps} | Element: P{DEGREE} "
-              f"| Mesh: {NUM_ELEMS}")
-        print(f"Solver: {SOLVER_TYPE.upper()} (via PETSc)")
-        print(f"Physical Parameters:")
-        print(f"  R    = {R_phys*1e6:.2f} μm")
-        print(f"  ρ    = {rho_phys*1e6:.2f} μm/s")
-        print(f"  D    = {D_phys*1e12:.2f} μm²/s")
-        print(f"  T2B  = {T2B_phys:.2f} s")
-        print(f"Dimensionless Parameters:")
-        print(f"  φ_R  = R/√(D·T2B) = {PHI_R_VAL:.4f}")
-        print(f"  α    = ρ√(T2B/D) = {ALPHA_VAL:.4f}")
-        print(f"Time Configuration:")
-        print(f"  t ∈ [{t_start:.2f}, {t_final:.2f}] s,  Δt = {dt_phys:.4f}")
-        print(f"  τ ∈ [{TAU_START:.2f}, {TAU_FINAL:.2f}], Δτ = {DT_VAL:.4f}")
+        if SOLVER_TYPE == 'mumps':
+            try:
+                solver.getPC().setFactorSolverType("mumps")
+            except PETSc.Error:
+                pass
+        elif SOLVER_TYPE == 'umfpack':
+            solver.getPC().setFactorSolverType("umfpack")
+        elif SOLVER_TYPE == 'superlu':
+            solver.getPC().setFactorSolverType("superlu_dist")
 
-        if EXTRACT_PROFILES:
-            print(f"Profile Mode: ENABLED (save every {PROFILE_SAVE_INTERVAL} steps)")
-        else:
-            print(f"Profile Mode: DISABLED (signal decay only)")
-        print("=" * 75)
-        start_time = time.perf_counter()
+        solver.setFromOptions()
 
-    # Main time stepping loop
-    for step in range(steps):
-        # Solve linear system for current time step
-        u_curr = problem.solve()
+        # ======================================================================
+        # 8. TIME INTEGRATION LOOP (PRE-ASSEMBLED PETSC ALGEBRA)
+        # ======================================================================
+        duration_tau = TAU_FINAL - TAU_START
+        steps = int(np.round(duration_tau / DT_VAL))
 
-        # Update dimensionless and physical time
-        curr_tau = TAU_START + (step + 1) * DT_VAL
-        curr_phys_time = curr_tau * T2B_phys
+        results_time = []
+        results_tau = []
+        results_signal = []
 
-        # Compute normalized magnetization signal
-        vol_int = fem.assemble_scalar(fem.form(u_curr * phi**2 * dx))
-        vol_int = comm.allreduce(vol_int, op=MPI.SUM)
-        signal = norm_factor * vol_int
+        u_n_vec = u_n.x.petsc_vec
+        u_curr_vec = u_curr.x.petsc_vec
 
-        if comm.rank == 0:
-            results_time.append(curr_phys_time)
-            results_tau.append(curr_tau)
-            results_signal.append(signal)
+        # Compute initial signal (integrated magnetization)
+        vol_int_0 = weight_vec.dot(u_n_vec)
+        signal_0 = norm_factor * vol_int_0
 
-            # Conditional spatial profile saving
+        # Verify initial normalization
+        if comm.rank == 0 and abs(signal_0 - 1.0) > 1e-10:
+            warnings.warn(f"Initial signal = {signal_0:.10f}, not 1.0. "
+                         f"Difference: {signal_0-1.0:.2e}")
+
+        results_time.append(t_start)
+        results_tau.append(TAU_START)
+        results_signal.append(signal_0)
+
+        if verbose and comm.rank == 0:
+            print("=" * 75)
+            print(f"SIMULATION STARTED | Steps: {steps} | Element: P{DEGREE} "
+                  f"| Mesh: {NUM_ELEMS}")
+            print(f"Solver: {SOLVER_TYPE.upper()} (via PETSc)")
+            print(f"Physical Parameters:")
+            print(f"  R    = {R_phys*1e6:.2f} μm")
+            print(f"  ρ    = {rho_phys*1e6:.2f} μm/s")
+            print(f"  D    = {D_phys*1e12:.2f} μm²/s")
+            print(f"  T2B  = {T2B_phys:.2f} s")
+            print(f"Dimensionless Parameters:")
+            print(f"  φ_R  = R/√(D·T2B) = {PHI_R_VAL:.4f}")
+            print(f"  α    = ρ√(T2B/D) = {ALPHA_VAL:.4f}")
+            print(f"Time Configuration:")
+            print(f"  t ∈ [{t_start:.2f}, {t_final:.2f}] s,  Δt = {dt_phys:.4f}")
+            print(f"  τ ∈ [{TAU_START:.2f}, {TAU_FINAL:.2f}], Δτ = {DT_VAL:.4f}")
+
             if EXTRACT_PROFILES:
-                is_last = (step + 1) == steps
-                is_interval = ((step + 1) % PROFILE_SAVE_INTERVAL == 0)
+                print(f"Profile Mode: ENABLED (save every {PROFILE_SAVE_INTERVAL} steps)")
+            else:
+                print(f"Profile Mode: DISABLED (signal decay only)")
+            print("=" * 75)
+            start_time = time.perf_counter()
 
-                if is_last or is_interval:
-                    u_snapshot = u_curr.x.array.copy()
-                    saved_profiles.append((curr_phys_time,
-                                          u_snapshot[idx_sorted]))
+        # Main time stepping loop
+        for step in range(steps):
+            # Update RHS via matrix-vector product and solve with pre-factored LU
+            M.mult(u_n_vec, b)
+            solver.solve(b, u_curr_vec)
 
-        # Update solution for next time step
-        u_n.x.array[:] = u_curr.x.array[:]
+            # Update dimensionless and physical time
+            curr_tau = TAU_START + (step + 1) * DT_VAL
+            curr_phys_time = curr_tau * T2B_phys
 
-    if verbose and comm.rank == 0:
-        end_time = time.perf_counter()
-        elapsed = end_time - start_time
-        print(f"\nSimulation completed in {elapsed:.2f} seconds "
-              f"({elapsed/steps:.4f} s/step)")
+            # Compute normalized magnetization signal via pre-assembled weight vector
+            vol_int = weight_vec.dot(u_curr_vec)
+            signal = norm_factor * vol_int
+
+            if comm.rank == 0:
+                results_time.append(curr_phys_time)
+                results_tau.append(curr_tau)
+                results_signal.append(signal)
+
+                # Conditional spatial profile saving (read before pointer swap)
+                if EXTRACT_PROFILES:
+                    is_last = (step + 1) == steps
+                    is_interval = ((step + 1) % PROFILE_SAVE_INTERVAL == 0)
+
+                    if is_last or is_interval:
+                        u_snapshot = u_curr_vec.array.copy()
+                        saved_profiles.append((curr_phys_time,
+                                              u_snapshot[idx_sorted]))
+
+            # Zero-copy pointer swap for next time step
+            u_n_vec, u_curr_vec = u_curr_vec, u_n_vec
+
+        if verbose and comm.rank == 0:
+            end_time = time.perf_counter()
+            elapsed = end_time - start_time
+            print(f"\nSimulation completed in {elapsed:.2f} seconds "
+                  f"({elapsed/steps:.4f} s/step)")
+    finally:
+        if solver is not None:
+            solver.destroy()
+        b.destroy()
+        weight_vec.destroy()
+        M.destroy()
+        A.destroy()
 
     # ==========================================================================
     # 9. DATA EXPORT (CONDITIONAL)

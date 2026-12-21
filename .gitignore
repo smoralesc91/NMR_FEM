@@ -127,3 +127,16 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# Simulation and inverse-modeling outputs
+*.xdmf
+*.h5
+*.vtu
+*.pvd
+nmr_decay_*.txt
+magnetization_profiles_evolution.txt
+spatial_profiles.csv
+summary_FIM_MCMC.csv
+Bayesian_FEM_Results*/
+resultados_3d/
+
