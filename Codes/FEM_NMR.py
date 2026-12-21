@@ -1,7 +1,7 @@
 from dolfin import *
 import numpy as np
 
-__version__ = "1.5-spatial-profile"
+__version__ = "1.6-spatial-profile"
 
 # Optional user utilities
 try:
@@ -197,7 +197,7 @@ def FEM_NMR(
     # ------------------------
     # Time discretization
     # ------------------------
-    nt = int(np.floor((t_f - t_0)/dt)) + 1
+    nt = int(round((t_f - t_0)/dt)) + 1
     time_array = t_0 + np.arange(nt, dtype=float)*dt
 
     # Weighted integral denominator and initial signal
@@ -246,10 +246,7 @@ def FEM_NMR(
             assemble(L, tensor=b)
 
         # Solve the linear system
-        if use_mumps:
-            solver.solve(m_now.vector(), b)
-        else:
-            solver.solve(m_now.vector(), b)
+        solver.solve(m_now.vector(), b)
 
         # Compute signal
         if volume_:

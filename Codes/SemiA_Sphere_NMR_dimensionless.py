@@ -138,36 +138,17 @@ def NMR_SemiA_sphere_dimless(
         raise ValueError("`T2B` must be > 0 to define dimensionless variables.")
     T2B = float(T2B)
 
+    rho_val = float(rho)
+    if rho_val < 0.0:
+        raise ValueError("`rho` must be >= 0.")
+
     # --- Dimensionless parameters φ_R and κ
     # Matches Eq. 50: phi_R = R / sqrt(D*T2B)
     phi_R = R / np.sqrt(D * T2B)
     phi_R2 = phi_R**2
 
     # Matches Eq. 55 RHS: alpha * phi_R = (rho*sqrt(T2B/D)) * (R/sqrt(D*T2B)) = rho*R/D
-    kappa = R * float(rho) / D
-
-    # --- Compute BT eigenvalues ε_i (Eq. 55)
-    eps = _find_roots_bracketed_dimless(kappa, n_terms=n_terms)
-
-    # --- Dimensionless modal intensities (Eq. 57)
-    sin_eps = np.sin(eps)
-    cos_eps = np.cos(eps)
-    num = 12.0 * (sin_eps - eps * cos_eps) ** 2
-    denom = eps**3 * (2.0 * eps - np.sin(2.0 * eps))
-    I = num / denom
-
-    # Normalize intensities to ensure Σ I = 1
-    sum_I = np.sum(I)
-    if sum_I == 0.0:
-        raise ZeroDivisionError(
-            "Sum of modal intensities is zero. Check physical parameters or n_terms."
-        )
-    I = I / sum_I
-
-    # --- Modal decay rates and characteristic times
-    # Matches Eq. 54 exponent factor: (epsilon^2 + phi_R^2) / phi_R^2
-    beta = (eps**2 + phi_R2) / phi_R2
-    tau_modes = 1.0 / beta
+    kappa = R * rho_val / D
 
     # --- Dimensionless time grid
     if tau_array is not None:
@@ -180,11 +161,43 @@ def NMR_SemiA_sphere_dimless(
             raise ValueError("Time grid must contain at least 2 points.")
         tau = np.linspace(t_0, t_f, nt)
 
-    # --- Evaluate the modal sum S(τ)
-    # S(τ) = Σ I_i exp(−τ β_i)
-    # We use outer product to evaluate all modes at all time steps efficiently
-    decay = np.exp(-np.outer(tau, beta))
-    S_tau = decay @ I
+    # --- Eigenvalues, modal intensities, decay rates, and signal S(τ)
+    if kappa == 0.0:
+        # Pure bulk relaxation (no surface sink): uniform single mode ε_1 = 0, I_1 = 1
+        eps = np.array([0.0], dtype=float)
+        I = np.array([1.0], dtype=float)
+        beta = np.array([1.0], dtype=float)
+        tau_modes = np.array([1.0], dtype=float)
+        S_tau = np.exp(-tau)
+    else:
+        # --- Compute BT eigenvalues ε_i (Eq. 55)
+        eps = _find_roots_bracketed_dimless(kappa, n_terms=n_terms)
+
+        # --- Dimensionless modal intensities (Eq. 57)
+        sin_eps = np.sin(eps)
+        cos_eps = np.cos(eps)
+        num = 12.0 * (sin_eps - eps * cos_eps) ** 2
+        denom = eps**3 * (2.0 * eps - np.sin(2.0 * eps))
+        I = num / denom
+
+        # Normalize intensities to ensure Σ I = 1
+        sum_I = np.sum(I)
+        if sum_I == 0.0:
+            raise ZeroDivisionError(
+                "Sum of modal intensities is zero. Check physical parameters or n_terms."
+            )
+        I = I / sum_I
+
+        # --- Modal decay rates and characteristic times
+        # Matches Eq. 54 exponent factor: (epsilon^2 + phi_R^2) / phi_R^2
+        beta = (eps**2 + phi_R2) / phi_R2
+        tau_modes = 1.0 / beta
+
+        # --- Evaluate the modal sum S(τ)
+        # S(τ) = Σ I_i exp(−τ β_i)
+        # We use outer product to evaluate all modes at all time steps efficiently
+        decay = np.exp(-np.outer(tau, beta))
+        S_tau = decay @ I
 
     # Optional normalization (usually redundant as Sum(I)=1, but safe for numerics)
     if normalize:

@@ -9,16 +9,16 @@
 
 
 from numpy.random import uniform, normal
-from numpy import ones, zeros, cumsum, shape, mat, cov, mean, ceil, matrix, sqrt
+from numpy import ones, zeros, cumsum, shape, asmatrix as mat, cov, mean, ceil, matrix, sqrt
 from numpy import floor, exp, log, sum, pi, savetxt, loadtxt, array
 
 from time import time, localtime, strftime
 
 
 try:
-    from pylab import plot, hist, xlabel, ylabel, title
-except:
-    print("pytwalk: WARNING: pylab module not available, Ana, TS and Hist methods will fail.")
+    from matplotlib.pyplot import plot, hist, xlabel, ylabel, title
+except ImportError:
+    print("pytwalk: WARNING: matplotlib.pyplot module not available, Ana, TS and Hist methods will fail.")
 
 #### Some auxiliar functions and constants
 ## square of the norm.

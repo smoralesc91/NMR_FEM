@@ -4,12 +4,8 @@ import scipy.optimize as opt
 from tabulate import tabulate
 import matplotlib.pyplot as plt
 from scipy.signal import find_peaks
-from sklearn.metrics import r2_score
-from scipy.optimize import fsolve
-import openturns as ot
-#from fenics import *
 
-__version__ = "1.0 no fenics"
+__version__ = "1.1"
 
 def NMR_Functions(__version__):
     pass
@@ -70,6 +66,7 @@ def SV_ratio_analytical(radius, aspect_ratio):
 # Global constants
 AVOGADRO_NUMBER = 6.0220e23
 H_PLANCK = 6.626e-34
+H_BAR = H_PLANCK / (2.0 * np.pi)
 K_BOLTZMANN = 1.380e-23
 GAMMA = 267.5e6
     
@@ -81,8 +78,8 @@ FLUID_PROPERTIES = {
     }
     
 def mag_sat(B_0, Temp, fluid):
-    if B_0 == 1 or Temp == 1 or fluid is None:
-        return 1
+    if B_0 is None or Temp is None or fluid is None:
+        return 1.0
         
     assert fluid in FLUID_PROPERTIES, "Fluid must be 'water', 'oil', or 'gas'"
         
@@ -92,12 +89,19 @@ def mag_sat(B_0, Temp, fluid):
     density = properties['density']
         
     proton_density = (number_hydrogen * AVOGADRO_NUMBER * density) / mol_weight
-    m_s = (proton_density * B_0 * (GAMMA**2) * (H_PLANCK**2)) / (4. * K_BOLTZMANN * Temp)
+    m_s = (proton_density * B_0 * (GAMMA**2) * (H_BAR**2)) / (4. * K_BOLTZMANN * Temp)
     return m_s
 
 ########################################################################
 # Mesh statistics
 def mesh_statistics(mesh, T2B, rho):
+    try:
+        from dolfin import Expression, assemble, dx, ds, Constant
+    except ImportError as exc:
+        raise ImportError(
+            "mesh_statistics() requires legacy FEniCS ('dolfin') to be installed."
+        ) from exc
+
     dim = mesh.topology().dim()
     if dim == 1:
         r2 = Expression('x[0]*x[0]', degree=3)
@@ -534,6 +538,13 @@ def OT_kernel_pdf(data, data_sampling=100):
     '''
     Return: x, y
     '''
+    try:
+        import openturns as ot
+    except ImportError as exc:
+        raise ImportError(
+            "OT_kernel_pdf() requires optional dependency 'openturns' to be installed."
+        ) from exc
+
     data_ot = ot.Sample([[value] for value in data])
     kernel = ot.Epanechnikov()
     kernelSmoothing = ot.KernelSmoothing(kernel)

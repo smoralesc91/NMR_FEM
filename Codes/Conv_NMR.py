@@ -2,11 +2,11 @@ import numpy as np
 from scipy.integrate import quad
 from Functions_NMR import mag_sat, SV_ratio_analytical, T2star_conventional
 
-__version__ = "1.0"
+__version__ = "1.1"
 
 #TO-DO: añadir opciones para estimar T2 bulk
 def NMR_Conventional(radius=1, aspect_ratio = 1, #SV_ratio 
-                     T2B=1., diffusion=2.3e-9, rho=30e-6, #T2_star
+                     T2B=1., diffusion=2.3e-9, rho=30e-6, #T2_star (diffusion kept for API compatibility; fast-diffusion limit is independent of D)
                      B_0=0.05, Temp=303.15, fluid='water', #mag_sat 
                      t_0=0, t_f=1, dt=1.e-3, #time must be an array
                      volume_=False , return_data = 'all'): 
@@ -31,8 +31,8 @@ def NMR_Conventional(radius=1, aspect_ratio = 1, #SV_ratio
     # NMR signal
     mag_amounts = nmr_signal(time_array, radius, aspect_ratio, T2B, rho, B_0, Temp, fluid, volume_)
     
-    # NMR integral
-    mag_assemble = quad(nmr_signal, 0, V_value_geom, args=(radius, aspect_ratio, T2B, rho, B_0, Temp, fluid, volume_))[0]
+    # NMR time integral over [t_0, t_f]
+    mag_assemble = quad(nmr_signal, t_0, t_f, args=(radius, aspect_ratio, T2B, rho, B_0, Temp, fluid, volume_))[0]
 
     if return_data == 'all':
         return time_array, mag_amounts, mag_assemble

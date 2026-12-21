@@ -23,7 +23,7 @@ def BT_fenicsx_decay(R_phys=100.0e-6,
                      comm=MPI.COMM_WORLD,
                      verbose=False,
                      export_files=False):
-    """
+    r"""
     Solve the transverse magnetization decay in spherical pores using the 
     dimensionless Bloch-Torrey equation via finite element method (FEM).
     
@@ -217,76 +217,87 @@ def BT_fenicsx_decay(R_phys=100.0e-6,
     
     # 4.4 Create RHS Vector b (compatible with A)
     b = A.createVecLeft()
-    
-    # 4.5 Configure Solver (LU Factorization)
-    solver = PETSc.KSP().create(domain.comm)
-    solver.setOperators(A)
-    solver.setType(PETSc.KSP.Type.PREONLY)
-    solver.getPC().setType(PETSc.PC.Type.LU)
-    
-    if SOLVER_TYPE == 'mumps':
-        try: solver.getPC().setFactorSolverType("mumps")
-        except: pass
-    elif SOLVER_TYPE == 'superlu':
-        solver.getPC().setFactorSolverType("superlu_dist")
-    elif SOLVER_TYPE == 'umfpack':
-        solver.getPC().setFactorSolverType("umfpack")
-    
-    solver.setFromOptions()
-    
-    # ==========================================================================
-    # 5. INITIALIZATION & DATA STRUCTURES
-    # ==========================================================================
-    norm_factor = 3.0 / (PHI_R_VAL**3)
-    
-    duration_tau = TAU_FINAL - TAU_START
-    steps = int(np.round(duration_tau / DT_VAL))
-    
-    # Static allocation
-    time_array = np.zeros(steps + 1, dtype=np.float64)
-    signal_raw = np.zeros(steps + 1, dtype=np.float64)
-    
-    # Initial Signal (t=0)
-    signal_0 = norm_factor * weight_vec.dot(u_n.x.petsc_vec)
-    time_array[0] = t_start
-    signal_raw[0] = signal_0
-    
-    # Fast pointers to PETSc vectors (Critical for loop speed)
-    u_curr_vec = u_curr.x.petsc_vec
-    u_n_vec    = u_n.x.petsc_vec
-    
-    my_rank = comm.rank
-    if verbose and my_rank == 0:
-        start_time = time.perf_counter()
-        print(f"-> Starting Simulation: {steps} steps")
+    solver = None
 
-    # ==========================================================================
-    # 6. TIME STEPPING LOOP (PURE ALGEBRA)
-    # ==========================================================================
-    for step in range(steps):
-        # 1. Update RHS: Matrix-Vector Multiplication (M * u_n -> b)
-        #    Replaces expensive FEM assembly with optimized BLAS-2 op
-        M.mult(u_n_vec, b) 
-        
-        # 2. Linear Solve: A * u_curr = b
-        #    Direct back-substitution using pre-factored LU
-        solver.solve(b, u_curr_vec)
-        
-        # 3. Compute Magnetization: Vector Dot Product (w . u_curr)
-        #    Instantaneous BLAS-1 op
-        vol_int = weight_vec.dot(u_curr_vec)
-        
-        # 4. Store Data
-        if my_rank == 0:
-            signal_raw[step+1] = norm_factor * vol_int
-            time_array[step+1] = (TAU_START + (step + 1) * DT_VAL) * T2B_phys
-            
-        # 5. Swap Pointers (Zero-copy update)
-        #    We swap the PETSc vector references for the next iteration.
-        #    u_curr becomes u_n, and u_n becomes the container for the next solution.
-        temp = u_n_vec
-        u_n_vec = u_curr_vec
-        u_curr_vec = temp
+    try:
+        # 4.5 Configure Solver (LU Factorization)
+        solver = PETSc.KSP().create(domain.comm)
+        solver.setOperators(A)
+        solver.setType(PETSc.KSP.Type.PREONLY)
+        solver.getPC().setType(PETSc.PC.Type.LU)
+
+        if SOLVER_TYPE == 'mumps':
+            try:
+                solver.getPC().setFactorSolverType("mumps")
+            except PETSc.Error:
+                pass
+        elif SOLVER_TYPE == 'superlu':
+            solver.getPC().setFactorSolverType("superlu_dist")
+        elif SOLVER_TYPE == 'umfpack':
+            solver.getPC().setFactorSolverType("umfpack")
+
+        solver.setFromOptions()
+
+        # ==========================================================================
+        # 5. INITIALIZATION & DATA STRUCTURES
+        # ==========================================================================
+        norm_factor = 3.0 / (PHI_R_VAL**3)
+
+        duration_tau = TAU_FINAL - TAU_START
+        steps = int(np.round(duration_tau / DT_VAL))
+
+        # Static allocation
+        time_array = np.zeros(steps + 1, dtype=np.float64)
+        signal_raw = np.zeros(steps + 1, dtype=np.float64)
+
+        # Initial Signal (t=0)
+        signal_0 = norm_factor * weight_vec.dot(u_n.x.petsc_vec)
+        time_array[0] = t_start
+        signal_raw[0] = signal_0
+
+        # Fast pointers to PETSc vectors (Critical for loop speed)
+        u_curr_vec = u_curr.x.petsc_vec
+        u_n_vec    = u_n.x.petsc_vec
+
+        my_rank = comm.rank
+        if verbose and my_rank == 0:
+            start_time = time.perf_counter()
+            print(f"-> Starting Simulation: {steps} steps")
+
+        # ==========================================================================
+        # 6. TIME STEPPING LOOP (PURE ALGEBRA)
+        # ==========================================================================
+        for step in range(steps):
+            # 1. Update RHS: Matrix-Vector Multiplication (M * u_n -> b)
+            #    Replaces expensive FEM assembly with optimized BLAS-2 op
+            M.mult(u_n_vec, b)
+
+            # 2. Linear Solve: A * u_curr = b
+            #    Direct back-substitution using pre-factored LU
+            solver.solve(b, u_curr_vec)
+
+            # 3. Compute Magnetization: Vector Dot Product (w . u_curr)
+            #    Instantaneous BLAS-1 op
+            vol_int = weight_vec.dot(u_curr_vec)
+
+            # 4. Store Data
+            if my_rank == 0:
+                signal_raw[step+1] = norm_factor * vol_int
+                time_array[step+1] = (TAU_START + (step + 1) * DT_VAL) * T2B_phys
+
+            # 5. Swap Pointers (Zero-copy update)
+            #    We swap the PETSc vector references for the next iteration.
+            #    u_curr becomes u_n, and u_n becomes the container for the next solution.
+            temp = u_n_vec
+            u_n_vec = u_curr_vec
+            u_curr_vec = temp
+    finally:
+        if solver is not None:
+            solver.destroy()
+        b.destroy()
+        weight_vec.destroy()
+        M.destroy()
+        A.destroy()
 
     # ==========================================================================
     # 7. FINALIZATION

@@ -6,12 +6,12 @@ import time
 try:
     from petsc4py import PETSc
 except ImportError:
-    raise ImportError("The optimization requires 'petsc4py' to access underlying C++ pointers.")
+    raise ImportError("The 'ULTRA' optimization requires 'petsc4py' to access underlying C++ pointers.")
 
 # Metadata
 __author__ = "Dr. Sinai Morales Chávez"
-__version__ = "2.1"
-__institution__ = "IMP"
+__version__ = "2.2"
+__institution__ = "Instituto Mexicano del Petróleo (IMP)"
 
 # Optimization: Suppress verbose FEniCS/UFL compilation logs
 set_log_level(LogLevel.ERROR)
@@ -186,113 +186,122 @@ def BT_fenics_decay(
     vec_u_prev = mat_A.createVecLeft() # Stores u_{n-1}
     vec_u_curr = mat_A.createVecLeft() # Stores u_{n}
     vec_b      = mat_A.createVecLeft() # Stores RHS vector
-    
-    # Initialize u_prev with the interpolated initial condition
-    vec_u_prev.array[:] = u_n_dolfin.vector().get_local()
-    vec_u_prev.assemble() # Sync ghost values in parallel
+    ksp = None
 
-    # D. Setup Persistent KSP Solver
-    # We configure the solver once. The factorization is retained in memory.
-    ksp = PETSc.KSP().create(comm=MPI.comm_world)
-    ksp.setOperators(mat_A)
-    
-    # Force a direct LU solver (PREONLY = Apply Preconditioner Only)
-    ksp.setType(PETSc.KSP.Type.PREONLY)
-    pc = ksp.getPC()
-    pc.setType(PETSc.PC.Type.LU)
-    
-    # Select optimized backend library
-    if SOLVER_TYPE == 'mumps':
-        try:
-            pc.setFactorSolverType("mumps")
-        except PETSc.Error:
-            pass 
-    elif SOLVER_TYPE == 'superlu_dist':
-        try:
-            pc.setFactorSolverType("superlu_dist")
-        except PETSc.Error:
-            pass
-            
-    # Perform symbolic and numeric factorization immediately
-    ksp.setFromOptions()
-    ksp.setUp()
+    try:
+        # Initialize u_prev with the interpolated initial condition
+        vec_u_prev.array[:] = u_n_dolfin.vector().get_local()
+        vec_u_prev.assemble() # Sync ghost values in parallel
 
-    # ==========================================================================
-    # 5. INITIALIZATION & STORAGE
-    # ==========================================================================
-    # Analytical normalization factor for spherical volume
-    norm_factor = 3.0 / (PHI_R_VAL**3)
-    
-    duration_tau = TAU_FINAL - TAU_START
-    steps = int(np.round(duration_tau / DT_VAL))
-    
-    # Pre-allocate output arrays (contiguous memory)
-    time_array = np.zeros(steps + 1, dtype=np.float64)
-    signal_raw = np.zeros(steps + 1, dtype=np.float64)
-    
-    # Calculate Initial Signal (t=0) via fast dot product
-    # Note: vec_w.dot handles MPI reduction automatically
-    signal_0 = norm_factor * vec_w.dot(vec_u_prev)
-    time_array[0] = t_start
-    signal_raw[0] = signal_0
-    
-    my_rank = MPI.rank(comm)
-    
-    # Local variable caching to avoid attribute lookup in loop
-    T2B_val = T2B_phys
-    
-    if verbose and my_rank == 0:
-        start_time = time.perf_counter()
-        print(f"-> Starting ULTRA Simulation: {steps} steps")
+        # D. Setup Persistent KSP Solver
+        # We configure the solver once. The factorization is retained in memory.
+        ksp = PETSc.KSP().create(comm=comm)
+        ksp.setOperators(mat_A)
 
-    # ==========================================================================
-    # 6. HIGH-PERFORMANCE TIME LOOP
-    # ==========================================================================
-    # Bind methods to local variables for speed (avoid dot lookups)
-    ksp_solve = ksp.solve
-    M_mult    = mat_M.mult
-    w_dot     = vec_w.dot
-    
-    for step in range(steps):
-        # ----------------------------------------------------------------------
-        # Step 6.1: RHS Construction (BLAS Level 2)
-        # Operation: b = M * u_prev
-        # ----------------------------------------------------------------------
-        M_mult(vec_u_prev, vec_b)
-        
-        # ----------------------------------------------------------------------
-        # Step 6.2: System Solution (Back-Substitution)
-        # Operation: A * u_curr = b
-        # ----------------------------------------------------------------------
-        ksp_solve(vec_b, vec_u_curr)
-        
-        # ----------------------------------------------------------------------
-        # Step 6.3: Signal Integration (BLAS Level 1)
-        # Operation: Signal = w . u_curr
-        # ----------------------------------------------------------------------
-        vol_int = w_dot(vec_u_curr)
-        
-        # ----------------------------------------------------------------------
-        # Step 6.4: Data Logging
-        # ----------------------------------------------------------------------
-        if my_rank == 0:
-            signal_raw[step+1] = norm_factor * vol_int
-            time_array[step+1] = (TAU_START + (step + 1) * DT_VAL) * T2B_val
-            
-        # ----------------------------------------------------------------------
-        # Step 6.5: Zero-Copy Pointer Swapping
-        # Instead of copying memory, we simply swap the Python references.
-        # u_prev now points to the data we just calculated (ready for next step)
-        # u_curr points to the old buffer (ready to be overwritten)
-        # ----------------------------------------------------------------------
-        vec_u_prev, vec_u_curr = vec_u_curr, vec_u_prev
+        # Force a direct LU solver (PREONLY = Apply Preconditioner Only)
+        ksp.setType(PETSc.KSP.Type.PREONLY)
+        pc = ksp.getPC()
+        pc.setType(PETSc.PC.Type.LU)
 
-    # ==========================================================================
-    # 7. FINALIZATION & RETURNS
-    # ==========================================================================
-    if verbose and my_rank == 0:
-        end_time = time.perf_counter()
-        print(f"-> Completed in {end_time - start_time:.4f} s")
+        # Select optimized backend library
+        if SOLVER_TYPE == 'mumps':
+            try:
+                pc.setFactorSolverType("mumps")
+            except PETSc.Error:
+                pass
+        elif SOLVER_TYPE == 'superlu_dist':
+            try:
+                pc.setFactorSolverType("superlu_dist")
+            except PETSc.Error:
+                pass
+
+        # Perform symbolic and numeric factorization immediately
+        ksp.setFromOptions()
+        ksp.setUp()
+
+        # ==========================================================================
+        # 5. INITIALIZATION & STORAGE
+        # ==========================================================================
+        # Analytical normalization factor for spherical volume
+        norm_factor = 3.0 / (PHI_R_VAL**3)
+
+        duration_tau = TAU_FINAL - TAU_START
+        steps = int(np.round(duration_tau / DT_VAL))
+
+        # Pre-allocate output arrays (contiguous memory)
+        time_array = np.zeros(steps + 1, dtype=np.float64)
+        signal_raw = np.zeros(steps + 1, dtype=np.float64)
+
+        # Calculate Initial Signal (t=0) via fast dot product
+        # Note: vec_w.dot handles MPI reduction automatically
+        signal_0 = norm_factor * vec_w.dot(vec_u_prev)
+        time_array[0] = t_start
+        signal_raw[0] = signal_0
+
+        my_rank = MPI.rank(comm)
+
+        # Local variable caching to avoid attribute lookup in loop
+        T2B_val = T2B_phys
+
+        if verbose and my_rank == 0:
+            start_time = time.perf_counter()
+            print(f"-> Starting ULTRA Simulation: {steps} steps")
+
+        # ==========================================================================
+        # 6. HIGH-PERFORMANCE TIME LOOP
+        # ==========================================================================
+        # Bind methods to local variables for speed (avoid dot lookups)
+        ksp_solve = ksp.solve
+        M_mult    = mat_M.mult
+        w_dot     = vec_w.dot
+
+        for step in range(steps):
+            # ----------------------------------------------------------------------
+            # Step 6.1: RHS Construction (BLAS Level 2)
+            # Operation: b = M * u_prev
+            # ----------------------------------------------------------------------
+            M_mult(vec_u_prev, vec_b)
+
+            # ----------------------------------------------------------------------
+            # Step 6.2: System Solution (Back-Substitution)
+            # Operation: A * u_curr = b
+            # ----------------------------------------------------------------------
+            ksp_solve(vec_b, vec_u_curr)
+
+            # ----------------------------------------------------------------------
+            # Step 6.3: Signal Integration (BLAS Level 1)
+            # Operation: Signal = w . u_curr
+            # ----------------------------------------------------------------------
+            vol_int = w_dot(vec_u_curr)
+
+            # ----------------------------------------------------------------------
+            # Step 6.4: Data Logging
+            # ----------------------------------------------------------------------
+            if my_rank == 0:
+                signal_raw[step+1] = norm_factor * vol_int
+                time_array[step+1] = (TAU_START + (step + 1) * DT_VAL) * T2B_val
+
+            # ----------------------------------------------------------------------
+            # Step 6.5: Zero-Copy Pointer Swapping
+            # Instead of copying memory, we simply swap the Python references.
+            # u_prev now points to the data we just calculated (ready for next step)
+            # u_curr points to the old buffer (ready to be overwritten)
+            # ----------------------------------------------------------------------
+            vec_u_prev, vec_u_curr = vec_u_curr, vec_u_prev
+
+        # ==========================================================================
+        # 7. FINALIZATION & RETURNS
+        # ==========================================================================
+        if verbose and my_rank == 0:
+            end_time = time.perf_counter()
+            print(f"-> Completed in {end_time - start_time:.4f} s")
+    finally:
+        # Release locally allocated PETSc objects (mat_A/mat_M/vec_w are owned by dolfin)
+        if ksp is not None:
+            ksp.destroy()
+        vec_u_prev.destroy()
+        vec_u_curr.destroy()
+        vec_b.destroy()
         
     if my_rank == 0:
         # Robust normalization handling division by zero
