@@ -1,3 +1,7 @@
+import math
+from collections.abc import Mapping
+from typing import Dict, Optional, Union
+
 import numpy as np
 import pandas as pd
 import scipy.optimize as opt
@@ -5,7 +9,7 @@ from tabulate import tabulate
 import matplotlib.pyplot as plt
 from scipy.signal import find_peaks
 
-__version__ = "1.1"
+__version__ = "1.2"
 
 def NMR_Functions(__version__):
     pass
@@ -14,25 +18,102 @@ NMR_Functions.__version__ = __version__
 
 ########################################################################
 # Normalize results data
-def normalize_results(data):
+def normalize_results(data, method="minmax"):
     '''
+    Normalize an array-like signal using ``method``:
+    - ``"minmax"`` (default): ``(x - min) / (max - min)``, returning zeros if constant.
+    - ``"initial"``: ``x / x[0]``.
+    - ``"max"``: ``x / max(|x|)``, returning zeros if identically zero.
+
     Return: norm_data
     '''
-    vector = np.array(data)
-    min_val = np.min(vector)
-    max_val = np.max(vector)
-    return (vector - min_val) / (max_val - min_val)
+    vector = np.asarray(data, dtype=float)
+    if vector.size == 0:
+        raise ValueError("`data` must be non-empty.")
+    if not np.all(np.isfinite(vector)):
+        raise ValueError("`data` must contain only finite values.")
+
+    if method == "minmax":
+        min_val = float(np.min(vector))
+        max_val = float(np.max(vector))
+        span = max_val - min_val
+        if span == 0.0:
+            return np.zeros_like(vector, dtype=float)
+        return (vector - min_val) / span
+    if method == "initial":
+        v0 = float(vector.ravel()[0])
+        if v0 == 0.0:
+            raise ValueError("Cannot normalize by initial value 0.0.")
+        return vector / v0
+    if method == "max":
+        max_abs = float(np.max(np.abs(vector)))
+        if max_abs == 0.0:
+            return np.zeros_like(vector, dtype=float)
+        return vector / max_abs
+    raise ValueError(f"Unsupported normalization method '{method}'. Use 'minmax', 'initial', or 'max'.")
 
 ########################################################################
 # Fit data
-def T2star_fit(time_data, data):
+def T2star_fit(time_data, data, p0=None):
     '''
-    Return: t2star[0][1]
+    Fit ``a * exp(-(t - t[0]) / T2star)`` to 1D decay data.
+
+    Return: float (fitted T2star)
     '''
+    t = np.asarray(time_data, dtype=float).ravel()
+    y = np.asarray(data, dtype=float).ravel()
+    if t.shape != y.shape:
+        raise ValueError(f"Shape mismatch: time_data {t.shape} != data {y.shape}")
+    if t.size < 2:
+        raise ValueError("At least 2 data points are required for T2star_fit.")
+    if not (np.all(np.isfinite(t)) and np.all(np.isfinite(y))):
+        raise ValueError("`time_data` and `data` must contain only finite values.")
+
+    t_span = float(np.ptp(t))
+    if t_span <= 0.0:
+        raise ValueError("`time_data` must span a positive interval.")
+
+    dt = t - t[0]
+    y_scale = float(np.max(np.abs(y)))
+    if y_scale == 0.0:
+        raise ValueError("`data` cannot be identically zero.")
+    y_scaled = y / y_scale
+
+    if p0 is None:
+        a0 = float(y_scaled[0]) if y_scaled[0] != 0.0 else 1.0
+        y_max = float(np.max(y_scaled))
+        fallback_b0 = max(t_span / 2.0, 1e-6)
+        if y_max > 0.0:
+            pos = y_scaled > 0.05 * y_max
+            if np.count_nonzero(pos) >= 2 and float(np.ptp(dt[pos])) > 0.0:
+                slope, _ = np.polyfit(dt[pos], np.log(y_scaled[pos]), 1)
+                if math.isfinite(slope) and slope < 0.0:
+                    b0 = max(-1.0 / float(slope), np.finfo(float).tiny)
+                else:
+                    b0 = fallback_b0
+            else:
+                b0 = fallback_b0
+        else:
+            b0 = fallback_b0
+        p0_scaled = [a0, b0]
+    else:
+        p0_arr = np.asarray(p0, dtype=float).ravel()
+        if p0_arr.shape != (2,) or not np.all(np.isfinite(p0_arr)) or p0_arr[1] <= 0.0:
+            raise ValueError("`p0` must contain 2 finite entries with p0[1] > 0.")
+        p0_scaled = [float(p0_arr[0]) / y_scale, float(p0_arr[1])]
+
     def exp_function(x, a, b):
         return a * np.exp(-x / b)
-    t2star, _ = opt.curve_fit(exp_function, time_data, data)
-    return t2star[1]
+
+    popt, _ = opt.curve_fit(
+        exp_function,
+        dt,
+        y_scaled,
+        p0=p0_scaled,
+        bounds=([-np.inf, np.finfo(float).tiny], [np.inf, np.inf]),
+        maxfev=10000,
+    )
+    return float(popt[1])
 
 ########################################################################
 # Calculating conventional T2star
@@ -40,35 +121,65 @@ def T2star_conventional(T2B, rho, SVratio):
     '''
     Return: T_2star
     '''
-    if T2B <= 0:
-        return 1. / (rho * SVratio)
-    return 1. / ((1. / T2B) + rho * SVratio)
+    rho_val = float(rho)
+    sv_val = float(SVratio)
+    if not math.isfinite(rho_val) or rho_val < 0.0:
+        raise ValueError("`rho` must be finite and >= 0.")
+    if not math.isfinite(sv_val) or sv_val < 0.0:
+        raise ValueError("`SVratio` must be finite and >= 0.")
+
+    if T2B is None:
+        inv_T2B = 0.0
+    else:
+        T2B_val = float(T2B)
+        if math.isnan(T2B_val) or (math.isinf(T2B_val) and T2B_val < 0.0):
+            raise ValueError("`T2B` must not be NaN or negative infinity.")
+        inv_T2B = 0.0 if (T2B_val <= 0.0 or math.isinf(T2B_val)) else 1.0 / T2B_val
+
+    inv_rate = inv_T2B + rho_val * sv_val
+    if inv_rate == 0.0:
+        return math.inf
+    return 1.0 / inv_rate
 
 ########################################################################
 # Calculating analytical surface area and volume ratio
-def SV_ratio_analytical(radius, aspect_ratio):
+def SV_ratio_analytical(radius, aspect_ratio=1.0):
     '''
     Return: S, V, SVratio
     '''
-    if aspect_ratio == 1:
-        S = 4. * np.pi * radius**2
-        V = 4. * np.pi * radius**3 / 3.
+    r = float(radius)
+    ar = float(aspect_ratio)
+    if not math.isfinite(r) or r <= 0.0:
+        raise ValueError("`radius` must be finite and > 0.")
+    if not math.isfinite(ar) or ar <= 0.0:
+        raise ValueError("`aspect_ratio` must be finite and > 0.")
+
+    if ar == 1.0:
+        S = 4.0 * np.pi * r**2
+        V = 4.0 * np.pi * r**3 / 3.0
     else:
-        a = radius
-        b = c = radius * aspect_ratio
-        S = 4. * np.pi * (((a * b)**1.6 + (a * c)**1.6 + (b * c)**1.6) / 3.)**(1. / 1.6)
-        V = 4. * np.pi * a * b * c / 3.
-            
-    return S, V, S/V
+        a = r
+        b = r * ar
+        V = 4.0 * np.pi * a * b * b / 3.0
+        if ar < 1.0:
+            # Prolate spheroid (a > b = c)
+            e = math.sqrt((a - b) * (a + b)) / a
+            S = 2.0 * np.pi * b**2 * (1.0 + (a / (b * e)) * math.asin(e))
+        else:
+            # Oblate spheroid (b = c > a)
+            e = math.sqrt((b - a) * (b + a)) / b
+            S = 2.0 * np.pi * b**2 * (1.0 + ((a / b) ** 2 / e) * math.atanh(e))
+
+    return float(S), float(V), float(S / V)
     
 ########################################################################
 # Calculating magnetic saturation (Curie's law)
-# Global constants
-AVOGADRO_NUMBER = 6.0220e23
-H_PLANCK = 6.626e-34
+# Global constants (CODATA 2018)
+AVOGADRO_NUMBER = 6.02214076e23
+H_PLANCK = 6.62607015e-34
 H_BAR = H_PLANCK / (2.0 * np.pi)
-K_BOLTZMANN = 1.380e-23
-GAMMA = 267.5e6
+K_BOLTZMANN = 1.380649e-23
+GAMMA = 267.52218744e6
     
 # Fluid properties
 FLUID_PROPERTIES = {
@@ -81,7 +192,15 @@ def mag_sat(B_0, Temp, fluid):
     if B_0 is None or Temp is None or fluid is None:
         return 1.0
         
-    assert fluid in FLUID_PROPERTIES, "Fluid must be 'water', 'oil', or 'gas'"
+    if fluid not in FLUID_PROPERTIES:
+        raise ValueError("Fluid must be 'water', 'oil', or 'gas'")
+
+    B_0_val = float(B_0)
+    Temp_val = float(Temp)
+    if not math.isfinite(B_0_val) or B_0_val < 0.0:
+        raise ValueError("`B_0` must be finite and >= 0.")
+    if not math.isfinite(Temp_val) or Temp_val <= 0.0:
+        raise ValueError("`Temp` must be finite and > 0.")
         
     properties = FLUID_PROPERTIES[fluid]
     number_hydrogen = properties['number_hydrogen']
@@ -89,49 +208,62 @@ def mag_sat(B_0, Temp, fluid):
     density = properties['density']
         
     proton_density = (number_hydrogen * AVOGADRO_NUMBER * density) / mol_weight
-    m_s = (proton_density * B_0 * (GAMMA**2) * (H_BAR**2)) / (4. * K_BOLTZMANN * Temp)
-    return m_s
+    m_s = (proton_density * B_0_val * (GAMMA**2) * (H_BAR**2)) / (4. * K_BOLTZMANN * Temp_val)
+    return float(m_s)
 
 ########################################################################
 # Mesh statistics
 def mesh_statistics(mesh, T2B, rho):
     try:
-        from dolfin import Expression, assemble, dx, ds, Constant
+        from dolfin import Expression, assemble, dx, ds, Constant, MPI
     except ImportError as exc:
         raise ImportError(
             "mesh_statistics() requires legacy FEniCS ('dolfin') to be installed."
         ) from exc
 
     dim = mesh.topology().dim()
+    for d in range(dim + 1):
+        mesh.init(d)
+    comm = mesh.mpi_comm()
+
     if dim == 1:
         r2 = Expression('x[0]*x[0]', degree=3)
-        volume_mesh = assemble(4 * np.pi * r2 * dx(mesh))
-        surface_mesh = assemble(4 * np.pi * r2 * ds(mesh))
+        volume_mesh = float(assemble(4 * np.pi * r2 * dx(mesh)))
+        surface_mesh = float(assemble(4 * np.pi * r2 * ds(mesh)))
     else:
-        volume_mesh = assemble(Constant(1) * dx(mesh))
-        surface_mesh = assemble(Constant(1) * ds(mesh))
-    
+        volume_mesh = float(assemble(Constant(1) * dx(mesh)))
+        surface_mesh = float(assemble(Constant(1) * ds(mesh)))
+
+    if volume_mesh <= 0.0:
+        raise ValueError("Mesh volume must be positive.")
+
     surface_volume_ratio = surface_mesh / volume_mesh
-        
-    mesh_data = [
-        ["hmin", f"{mesh.hmin():.4e}"],
-        ["hmax", f"{mesh.hmax():.4e}"],
-        ["num. cells", mesh.num_cells()],
-        ["num. edges", mesh.num_edges()],
-        ["num. entities 0d", mesh.num_entities(0)],
-        ["num. entities 1d", mesh.num_entities(1)],
-        ["num. entities 2d", mesh.num_entities(2)],
-        ["num. entities 3d", mesh.num_entities(3)],
-        ["num. faces", mesh.num_faces()],
-        ["num. facets", mesh.num_facets()],
-        ["num. vertices", mesh.num_vertices()],
-        ["Mesh Volume", f"{volume_mesh:.4e} [m^3]"],
-        ["Mesh Surface area", f"{surface_mesh:.4e} [m^2]"],
-        ["Mesh Surface to Volume ratio", f"{surface_volume_ratio:.4e} [m^-1]"],
-        ["T2star conventional", f"{T2star_conventional(T2B, rho, surface_volume_ratio):.4e} [s]"]
-    ]
-        
-    print(tabulate(mesh_data, headers=["Mesh statistics", ""], tablefmt="github"))
+    hmin = float(MPI.min(comm, mesh.hmin()))
+    hmax = float(MPI.max(comm, mesh.hmax()))
+
+    def _num_entities_global(d):
+        return int(mesh.num_entities_global(d)) if 0 <= d <= dim else 0
+
+    if MPI.rank(comm) == 0:
+        mesh_data = [
+            ["hmin", f"{hmin:.4e}"],
+            ["hmax", f"{hmax:.4e}"],
+            ["num. cells", _num_entities_global(dim)],
+            ["num. edges", _num_entities_global(1)],
+            ["num. entities 0d", _num_entities_global(0)],
+            ["num. entities 1d", _num_entities_global(1)],
+            ["num. entities 2d", _num_entities_global(2)],
+            ["num. entities 3d", _num_entities_global(3)],
+            ["num. faces", _num_entities_global(2)],
+            ["num. facets", _num_entities_global(dim - 1)],
+            ["num. vertices", _num_entities_global(0)],
+            ["Mesh Volume", f"{volume_mesh:.4e} [m^3]"],
+            ["Mesh Surface area", f"{surface_mesh:.4e} [m^2]"],
+            ["Mesh Surface to Volume ratio", f"{surface_volume_ratio:.4e} [m^-1]"],
+            ["T2star conventional", f"{T2star_conventional(T2B, rho, surface_volume_ratio):.4e} [s]"]
+        ]
+
+        print(tabulate(mesh_data, headers=["Mesh statistics", ""], tablefmt="github"))
 
 ########################################################################
 # Brownstein-Tarr number
@@ -139,7 +271,17 @@ def BrownsteinTarr_number(r, rho, D, text=True):
     '''
     Return: kappa, kappa_regime
     '''
-    kappa = (r * rho) / D
+    r_val = float(r)
+    rho_val = float(rho)
+    D_val = float(D)
+    if not math.isfinite(r_val) or r_val < 0.0:
+        raise ValueError("`r` must be finite and >= 0.")
+    if not math.isfinite(rho_val) or rho_val < 0.0:
+        raise ValueError("`rho` must be finite and >= 0.")
+    if not math.isfinite(D_val) or D_val <= 0.0:
+        raise ValueError("`D` must be finite and > 0.")
+
+    kappa = (r_val * rho_val) / D_val
     if kappa <= 1:
         kappa_regime = 'Fast diffusion'
     elif kappa <= 10:
@@ -149,14 +291,12 @@ def BrownsteinTarr_number(r, rho, D, text=True):
 
     if text:
         table = [["Pore [m]", "Regime", "Kappa"],
-                 [f"{r:.2e}", kappa_regime, f"{kappa:.4f}"]]
+                 [f"{r_val:.2e}", kappa_regime, f"{kappa:.4f}"]]
         print(tabulate(table, headers="firstrow", tablefmt="github"))
 
     return kappa, kappa_regime
 
 ########################################################################
-
-from typing import Union, Dict, Optional
 
 def compute_error_metrics(
     y_true: Union[np.ndarray, list],
@@ -287,7 +427,7 @@ def compute_error_metrics(
     
     See Also
     --------
-    numpy.trapz : Trapezoidal integration method.
+    numpy.trapezoid : Trapezoidal integration method.
     sklearn.metrics.mean_absolute_error : Similar MAE calculation.
     sklearn.metrics.r2_score : Similar R² calculation.
     """
@@ -296,6 +436,14 @@ def compute_error_metrics(
     # DATA VALIDATION AND PREPROCESSING
     # ============================================================================
     
+    tol_val = float(tol)
+    if not math.isfinite(tol_val) or tol_val < 0.0:
+        raise ValueError("`tol` must be finite and >= 0.")
+    if isinstance(digits, bool) or not isinstance(digits, (int, np.integer)) or int(digits) < 0:
+        raise ValueError("`digits` must be a non-negative integer.")
+    digits_val = int(digits)
+    tol = tol_val
+
     # Convert inputs to 1D float arrays and flatten to ensure consistent processing
     y_true = np.asarray(y_true, dtype=float).ravel()
     y_pred = np.asarray(y_pred, dtype=float).ravel()
@@ -304,8 +452,17 @@ def compute_error_metrics(
     if y_true.shape != y_pred.shape:
         raise ValueError(f"Shape mismatch: y_true {y_true.shape} != y_pred {y_pred.shape}")
     
-    # Create mask to exclude non-finite values (NaN, inf) from both arrays
-    mask = np.isfinite(y_true) & np.isfinite(y_pred)
+    # Validate time vector shape and create mask excluding non-finite values
+    if t is not None:
+        t_arr = np.asarray(t, dtype=float).ravel()
+        if t_arr.shape != y_true.shape:
+            raise ValueError(
+                f"Time vector length ({t_arr.size}) must match data length ({y_true.size})."
+            )
+        mask = np.isfinite(y_true) & np.isfinite(y_pred) & np.isfinite(t_arr)
+    else:
+        t_arr = None
+        mask = np.isfinite(y_true) & np.isfinite(y_pred)
     
     # Check if any valid data remains
     if not np.any(mask):
@@ -323,16 +480,9 @@ def compute_error_metrics(
     # WEIGHT CALCULATION FOR NON-UNIFORM SAMPLING
     # ============================================================================
     
-    if t is not None:
-        # Extract and mask time values corresponding to valid data points
-        t = np.asarray(t, dtype=float).ravel()[mask]
-        
-        # Validate time vector length matches data
-        if len(t) != N:
-            raise ValueError(
-                f"Time vector length ({len(t)}) must match number of valid "
-                f"data points ({N})."
-            )
+    if t_arr is not None:
+        # Extract time values corresponding to valid data points
+        t = t_arr[mask]
         
         # Check for strictly increasing time values
         diffs = np.diff(t)
@@ -448,18 +598,18 @@ def compute_error_metrics(
         "count": int(N),
         
         # Statistical measure
-        "R2": r2,
+        "R2": float(r2),
         
         # Absolute error metrics
-        "MAE": mae,
-        "RMSE": rmse,
-        "L1_norm": l1_norm,
-        "L2_norm": l2_norm,
-        "Linf_norm": linf_norm,
+        "MAE": float(mae),
+        "RMSE": float(rmse),
+        "L1_norm": float(l1_norm),
+        "L2_norm": float(l2_norm),
+        "Linf_norm": float(linf_norm),
         
         # Relative error metrics
-        "Rel_L2": rel_l2,
-        "Global_Rel_Error_Pct": rel_l1_percent,
+        "Rel_L2": float(rel_l2),
+        "Global_Rel_Error_Pct": float(rel_l1_percent),
     }
     
     # ============================================================================
@@ -479,57 +629,110 @@ def compute_error_metrics(
                 # Integer formatting for count
                 print(f"{key:<30} {int(value):>20}")
             elif key == "R2":
-                # R² typically shown with 4-6 decimal places
-                print(f"{key:<30} {value:>20.6f}")
+                # R² formatted with requested decimal digits
+                print(f"{key:<30} {value:>20.{digits_val}f}")
             elif "Pct" in key:
                 # Percentage formatting for relative errors
-                print(f"{key:<30} {value:>20.4f} %")
+                print(f"{key:<30} {value:>20.{digits_val}f} %")
             elif "norm" in key or key in ["MAE", "RMSE"]:
                 # Scientific notation for norms and absolute errors
-                print(f"{key:<30} {value:>20.6e}")
+                print(f"{key:<30} {value:>20.{digits_val}e}")
             else:
-                # Default formatting for other metrics
-                print(f"{key:<30} {value:>20.6f}")
+                # Default formatting for other metrics (e.g. Rel_L2)
+                print(f"{key:<30} {value:>20.{digits_val}f}")
         
         print("=" * 60)
         print(f"Total points analyzed: {N}")
-        if t is not None:
-            domain_length = t[-1] - t[0] if len(t) > 1 else 0
+        if t_arr is not None:
+            domain_length = float(t[-1] - t[0]) if len(t) > 1 else 0.0
             print(f"Time domain span: {domain_length:.4f}")
     
     return metrics
 
 
 ########################################################################
-# Function for >1 peak
-def maxT2_ilt(x, y, threshold=0.01):
-    '''
-    Return: max_y, x_position
-    '''
-    peaks, _ = find_peaks(y, height=threshold * np.max(y))
-    if len(peaks) > 1:
-        sorted_peaks = sorted(peaks, key=lambda i: y[i], reverse=True)[:2]
-        max_y = [round(y[i], 8) for i in sorted_peaks]
-        x_position = [round(x[i], 8) for i in sorted_peaks]
+def _validate_ilt_peak_inputs(x, y, threshold, decimals):
+    x_arr = np.asarray(x, dtype=float).ravel()
+    y_arr = np.asarray(y, dtype=float).ravel()
+    if x_arr.size == 0:
+        raise ValueError("`x` and `y` must be non-empty.")
+    if x_arr.shape != y_arr.shape:
+        raise ValueError(f"Shape mismatch: x {x_arr.shape} != y {y_arr.shape}")
+    if not (np.all(np.isfinite(x_arr)) and np.all(np.isfinite(y_arr))):
+        raise ValueError("`x` and `y` must contain only finite values.")
+    thr = float(threshold)
+    if not math.isfinite(thr) or thr < 0.0:
+        raise ValueError("`threshold` must be finite and >= 0.")
+    if decimals is not None:
+        if isinstance(decimals, bool) or not isinstance(decimals, (int, np.integer)) or int(decimals) < 0:
+            raise ValueError("`decimals` must be None or a non-negative integer.")
+        dec = int(decimals)
     else:
-        index_max_y = np.argmax(y)
-        max_y = [round(y[index_max_y], 8)]
-        x_position = [round(x[index_max_y], 8)]
+        dec = None
+    return x_arr, y_arr, thr, dec
+
+
+def _format_peak_value(val, dec):
+    fval = float(val)
+    return round(fval, dec) if dec is not None else fval
+
+
+# Function for >=1 peaks
+def maxT2_ilt(x, y, threshold=0.01, *, max_peaks=None, decimals=None):
+    '''
+    Identify interior peaks above ``threshold * max(y)`` sorted descending by
+    amplitude (falling back to ``argmax(y)`` only when no interior peak exists).
+
+    Return: max_y, x_position (lists of floats)
+    '''
+    x_arr, y_arr, thr, dec = _validate_ilt_peak_inputs(x, y, threshold, decimals)
+    if max_peaks is not None:
+        if isinstance(max_peaks, bool) or not isinstance(max_peaks, (int, np.integer)) or int(max_peaks) < 1:
+            raise ValueError("`max_peaks` must be None or an integer >= 1.")
+        max_p = int(max_peaks)
+    else:
+        max_p = None
+
+    y_max = float(np.max(y_arr))
+    if y_max > 0.0:
+        peaks, _ = find_peaks(y_arr, height=thr * y_max)
+    else:
+        peaks = np.array([], dtype=int)
+
+    if len(peaks) >= 1:
+        sorted_peaks = sorted(peaks, key=lambda i: y_arr[i], reverse=True)
+        if max_p is not None:
+            sorted_peaks = sorted_peaks[:max_p]
+        max_y = [_format_peak_value(y_arr[i], dec) for i in sorted_peaks]
+        x_position = [_format_peak_value(x_arr[i], dec) for i in sorted_peaks]
+    else:
+        index_max_y = int(np.argmax(y_arr))
+        max_y = [_format_peak_value(y_arr[index_max_y], dec)]
+        x_position = [_format_peak_value(x_arr[index_max_y], dec)]
     return max_y, x_position
 
 ########################################################################
 # Function for 1 peak
-def maxT2_ilt_1peak(x, y, threshold=0.01):
+def maxT2_ilt_1peak(x, y, threshold=0.01, *, decimals=None):
     '''
-    Return: max_y, x_position
+    Identify the tallest interior peak above ``threshold * max(y)`` (falling
+    back to ``argmax(y)`` only when no interior peak exists).
+
+    Return: max_y, x_position (floats)
     '''
-    peaks, _ = find_peaks(y, height=threshold * np.max(y))
-    if len(peaks) > 1:
-        index_max_y = sorted(peaks, key=lambda i: y[i], reverse=True)[0]
+    x_arr, y_arr, thr, dec = _validate_ilt_peak_inputs(x, y, threshold, decimals)
+    y_max = float(np.max(y_arr))
+    if y_max > 0.0:
+        peaks, _ = find_peaks(y_arr, height=thr * y_max)
     else:
-        index_max_y = np.argmax(y)
-    max_y = round(y[index_max_y], 8)
-    x_position = round(x[index_max_y], 8)
+        peaks = np.array([], dtype=int)
+
+    if len(peaks) >= 1:
+        index_max_y = sorted(peaks, key=lambda i: y_arr[i], reverse=True)[0]
+    else:
+        index_max_y = int(np.argmax(y_arr))
+    max_y = _format_peak_value(y_arr[index_max_y], dec)
+    x_position = _format_peak_value(x_arr[index_max_y], dec)
     return max_y, x_position
 
 ########################################################################
@@ -545,39 +748,88 @@ def OT_kernel_pdf(data, data_sampling=100):
             "OT_kernel_pdf() requires optional dependency 'openturns' to be installed."
         ) from exc
 
-    data_ot = ot.Sample([[value] for value in data])
+    if isinstance(data_sampling, bool) or not isinstance(data_sampling, (int, np.integer)) or int(data_sampling) < 2:
+        raise ValueError("`data_sampling` must be an integer >= 2.")
+    arr = np.asarray(data, dtype=float).ravel()
+    if arr.size < 2:
+        raise ValueError("`data` must contain at least 2 points.")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("`data` must contain only finite values.")
+    if float(np.ptp(arr)) <= 0.0:
+        raise ValueError("`data` must not be constant for kernel density estimation.")
+
+    data_ot = ot.Sample([[float(value)] for value in arr])
     kernel = ot.Epanechnikov()
     kernelSmoothing = ot.KernelSmoothing(kernel)
     fittedDistribution = kernelSmoothing.build(data_ot)
-    x = np.linspace(np.min(data), np.max(data), data_sampling)
-    y = np.array([fittedDistribution.computePDF([xi]) for xi in x])
+    x = np.linspace(float(np.min(arr)), float(np.max(arr)), int(data_sampling))
+    x_sample = ot.Sample([[float(xi)] for xi in x])
+    y = np.asarray(fittedDistribution.computePDF(x_sample), dtype=float).ravel()
     return x, y
 
 ########################################################################
 # PLOTTING FUNCTIONS
+def _configure_plot_axis(
+    ax,
+    xdata,
+    ydata,
+    *,
+    label,
+    title,
+    xlabel,
+    ylabel,
+    xscale,
+    marker,
+    linestyle,
+    color,
+    xlim,
+    ylim,
+):
+    if xdata is None or ydata is None:
+        raise ValueError("`xdata` and `ydata` must not be None.")
+    if xscale not in ("linear", "log", "symlog", "logit"):
+        raise ValueError("xscale must be one of 'linear', 'log', 'symlog', or 'logit'.")
+
+    ax.plot(xdata, ydata, marker=marker, linestyle=linestyle, color=color, label=label)
+    ax.set_xscale(xscale)
+    if xlim is not None:
+        ax.set_xlim(xlim)
+    if ylim is not None:
+        ax.set_ylim(ylim)
+    ax.legend()
+    ax.set_title(title)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    ax.grid(True, which='both')
+    return ax
+
+
 # Plot single graph
 def plot_single_graph(xdata=None, ydata=None, label='data', title='figure', xlabel='x', ylabel='y', xscale='linear',
                       marker='', linestyle='solid', color=None, xlim=None, ylim=None,
-                      figsize=(20, 4), savefig=None):
-    
-    assert xscale in ['linear', 'log'], "xscale must be 'linear' or 'log'"
-    
-    plt.figure(figsize=figsize)
-    plt.plot(xdata, ydata, marker=marker, linestyle=linestyle, color=color, label=label)
-    plt.xscale(xscale)
-    if xlim:
-        plt.xlim(xlim)
-    if ylim:
-        plt.ylim(ylim)
-    plt.legend()
-    plt.title(title)
-    plt.xlabel(xlabel)
-    plt.ylabel(ylabel)
-    plt.grid(True, which='both')
+                      figsize=(20, 4), savefig=None, show=True):
+    fig, ax = plt.subplots(figsize=figsize)
+    _configure_plot_axis(
+        ax,
+        xdata,
+        ydata,
+        label=label,
+        title=title,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        xscale=xscale,
+        marker=marker,
+        linestyle=linestyle,
+        color=color,
+        xlim=xlim,
+        ylim=ylim,
+    )
     plt.tight_layout()
     if savefig:
         plt.savefig(savefig)
-    plt.show()
+    if show:
+        plt.show()
+    return fig, ax
 
 ########################################################################
 # Plot dual graphs
@@ -585,41 +837,44 @@ def plot_dual_graphs(xdata1=None, ydata1=None, label1='data1', title1='figure1',
                      xdata2=None, ydata2=None, label2='data2', title2='figure2', xlabel2='x', ylabel2='y', xscale2='linear',
                      marker1='', linestyle1='solid', marker2='', linestyle2='solid', color1=None, color2=None,
                      xlim1=None, ylim1=None, xlim2=None, ylim2=None,
-                     figsize=(20, 4), savefig=None):
-
-    assert xscale1 in ['linear', 'log'], "xscale1 must be 'linear' or 'log'"
-    assert xscale2 in ['linear', 'log'], "xscale2 must be 'linear' or 'log'"
-    
+                     figsize=(20, 4), savefig=None, show=True):
     fig, axs = plt.subplots(1, 2, figsize=figsize)
-
-    axs[0].plot(xdata1, ydata1, marker=marker1, linestyle=linestyle1, color=color1, label=label1)
-    axs[0].set_xscale(xscale1)
-    if xlim1:
-        axs[0].set_xlim(xlim1)
-    if ylim1:
-        axs[0].set_ylim(ylim1)
-    axs[0].legend()
-    axs[0].set_title(title1)
-    axs[0].set_xlabel(xlabel1)
-    axs[0].set_ylabel(ylabel1)
-    axs[0].grid(True, which='both')
-
-    axs[1].plot(xdata2, ydata2, marker=marker2, linestyle=linestyle2, color=color2, label=label2)
-    axs[1].set_xscale(xscale2)
-    if xlim2:
-        axs[1].set_xlim(xlim2)
-    if ylim2:
-        axs[1].set_ylim(ylim2)
-    axs[1].legend()
-    axs[1].set_title(title2)
-    axs[1].set_xlabel(xlabel2)
-    axs[1].set_ylabel(ylabel2)
-    axs[1].grid(True, which='both')
-
+    _configure_plot_axis(
+        axs[0],
+        xdata1,
+        ydata1,
+        label=label1,
+        title=title1,
+        xlabel=xlabel1,
+        ylabel=ylabel1,
+        xscale=xscale1,
+        marker=marker1,
+        linestyle=linestyle1,
+        color=color1,
+        xlim=xlim1,
+        ylim=ylim1,
+    )
+    _configure_plot_axis(
+        axs[1],
+        xdata2,
+        ydata2,
+        label=label2,
+        title=title2,
+        xlabel=xlabel2,
+        ylabel=ylabel2,
+        xscale=xscale2,
+        marker=marker2,
+        linestyle=linestyle2,
+        color=color2,
+        xlim=xlim2,
+        ylim=ylim2,
+    )
     plt.tight_layout()
     if savefig:
         plt.savefig(savefig)
-    plt.show()
+    if show:
+        plt.show()
+    return fig, axs
 
 ########################################################################
 # Plot triple graphs
@@ -628,78 +883,96 @@ def plot_triple_graphs(xdata1=None, ydata1=None, label1='data1', title1='figure1
                        xdata3=None, ydata3=None, label3='data3', title3='figure3', xlabel3='x', ylabel3='y', xscale3='linear',
                        marker1='', linestyle1='solid', marker2='', linestyle2='solid', marker3='', linestyle3='solid',
                        color1=None, color2=None, color3=None, xlim1=None, ylim1=None, xlim2=None, ylim2=None, xlim3=None, ylim3=None,
-                       figsize=(20, 4), savefig=None):
-
-    assert xscale1 in ['linear', 'log'], "xscale1 must be 'linear' or 'log'"
-    assert xscale2 in ['linear', 'log'], "xscale2 must be 'linear' or 'log'"
-    assert xscale3 in ['linear', 'log'], "xscale3 must be 'linear' or 'log'"
-
+                       figsize=(20, 4), savefig=None, show=True):
     fig, axs = plt.subplots(1, 3, figsize=figsize)
-
-    axs[0].plot(xdata1, ydata1, marker=marker1, linestyle=linestyle1, color=color1, label=label1)
-    axs[0].set_xscale(xscale1)
-    if xlim1:
-        axs[0].set_xlim(xlim1)
-    if ylim1:
-        axs[0].set_ylim(ylim1)
-    axs[0].legend()
-    axs[0].set_title(title1)
-    axs[0].set_xlabel(xlabel1)
-    axs[0].set_ylabel(ylabel1)
-    axs[0].grid(True, which='both')
-
-    axs[1].plot(xdata2, ydata2, marker=marker2, linestyle=linestyle2, color=color2, label=label2)
-    axs[1].set_xscale(xscale2)
-    if xlim2:
-        axs[1].set_xlim(xlim2)
-    if ylim2:
-        axs[1].set_ylim(ylim2)
-    axs[1].legend()
-    axs[1].set_title(title2)
-    axs[1].set_xlabel(xlabel2)
-    axs[1].set_ylabel(ylabel2)
-    axs[1].grid(True, which='both')
-
-    axs[2].plot(xdata3, ydata3, marker=marker3, linestyle=linestyle3, color=color3, label=label3)
-    axs[2].set_xscale(xscale3)
-    if xlim3:
-        axs[2].set_xlim(xlim3)
-    if ylim3:
-        axs[2].set_ylim(ylim3)
-    axs[2].legend()
-    axs[2].set_title(title3)
-    axs[2].set_xlabel(xlabel3)
-    axs[2].set_ylabel(ylabel3)
-    axs[2].grid(True, which='both')
-
+    _configure_plot_axis(
+        axs[0],
+        xdata1,
+        ydata1,
+        label=label1,
+        title=title1,
+        xlabel=xlabel1,
+        ylabel=ylabel1,
+        xscale=xscale1,
+        marker=marker1,
+        linestyle=linestyle1,
+        color=color1,
+        xlim=xlim1,
+        ylim=ylim1,
+    )
+    _configure_plot_axis(
+        axs[1],
+        xdata2,
+        ydata2,
+        label=label2,
+        title=title2,
+        xlabel=xlabel2,
+        ylabel=ylabel2,
+        xscale=xscale2,
+        marker=marker2,
+        linestyle=linestyle2,
+        color=color2,
+        xlim=xlim2,
+        ylim=ylim2,
+    )
+    _configure_plot_axis(
+        axs[2],
+        xdata3,
+        ydata3,
+        label=label3,
+        title=title3,
+        xlabel=xlabel3,
+        ylabel=ylabel3,
+        xscale=xscale3,
+        marker=marker3,
+        linestyle=linestyle3,
+        color=color3,
+        xlim=xlim3,
+        ylim=ylim3,
+    )
     plt.tight_layout()
     if savefig:
         plt.savefig(savefig)
-    plt.show()
+    if show:
+        plt.show()
+    return fig, axs
 
 ######################################################################
 def profile_to_csv(
     profiles_dict,
     r_grid,
-    output_filename='spatial_profiles.csv'
+    output_filename='spatial_profiles.csv',
+    *,
+    grid_col='r_grid',
+    time_unit=' s',
+    sort_times=True,
+    verbose=True,
 ):
     """
     Saves the calculated spatial magnetization profiles to a CSV file.
 
-    This function takes the dictionary of profiles and the radial grid array,
+    This function takes the dictionary of profiles and the spatial grid array,
     assembles them into a pandas DataFrame, and exports them to a CSV file.
-    The time-based columns are formatted to include ' s' (seconds) for clarity.
 
     Parameters
     ----------
-    profiles_dict : dict
-        A dictionary where keys are the time points (float) and
+    profiles_dict : Mapping
+        A mapping where keys are the time points (float) and
         values are the corresponding 1D magnetization profile arrays (np.ndarray).
     r_grid : np.ndarray
-        A 1D array containing the radial coordinates (the r-axis).
+        A 1D array containing the spatial coordinates.
     output_filename : str, optional
         The desired name for the output CSV file.
         Defaults to 'spatial_profiles.csv'.
+    grid_col : str, optional
+        Column name for the spatial grid. Defaults to 'r_grid'.
+    time_unit : str, optional
+        Suffix appended to each time key in column headers. Defaults to ' s'.
+    sort_times : bool, optional
+        If True, sort time keys before exporting (falls back to insertion order
+        if keys are not mutually comparable). Defaults to True.
+    verbose : bool, optional
+        If True, print progress and column summary. Defaults to True.
 
     Returns
     -------
@@ -707,24 +980,39 @@ def profile_to_csv(
         This function does not return a value; its side effect is
         saving a file to disk.
     """
-    
-    print(f"\nAssembling data to save to {output_filename}...")
+    if not isinstance(profiles_dict, Mapping) or len(profiles_dict) == 0:
+        raise ValueError("`profiles_dict` must be a non-empty mapping.")
+    r_arr = np.asarray(r_grid)
+    if r_arr.ndim != 1 or r_arr.size == 0:
+        raise ValueError("`r_grid` must be a non-empty 1D array.")
 
-    # 1. Create a pandas DataFrame from the profiles dictionary.
-    df = pd.DataFrame(profiles_dict)
+    if sort_times:
+        try:
+            keys = sorted(profiles_dict.keys())
+        except TypeError:
+            keys = list(profiles_dict.keys())
+    else:
+        keys = list(profiles_dict.keys())
 
-    # 2. Rename columns to add " s" for clarity.
-    column_rename_map = {t: f"{t} s" for t in df.columns}
-    df = df.rename(columns=column_rename_map)
+    ordered = {}
+    for k in keys:
+        prof = np.asarray(profiles_dict[k])
+        if prof.ndim != 1 or prof.size != r_arr.size:
+            raise ValueError(
+                f"Profile for key {k!r} has shape {prof.shape}, expected ({r_arr.size},)."
+            )
+        ordered[f"{k}{time_unit}"] = prof
 
-    # 3. Insert the radial grid as the first column (index 0)
-    df.insert(0, 'r_grid', r_grid)
+    if verbose:
+        print(f"\nAssembling data to save to {output_filename}...")
 
-    # 4. Save the DataFrame to the specified CSV file.
+    df = pd.DataFrame(ordered)
+    df.insert(0, grid_col, r_arr)
     df.to_csv(output_filename, index=False)
 
-    print(f"Success! Results have been saved to: {output_filename}")
-    print("The CSV file contains the following columns:")
-    print(list(df.columns))
+    if verbose:
+        print(f"Success! Results have been saved to: {output_filename}")
+        print("The CSV file contains the following columns:")
+        print(list(df.columns))
 
 ##################################################################

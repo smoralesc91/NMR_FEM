@@ -379,7 +379,7 @@ def test_input_validation_and_package_import():
         with pytest.raises(ValueError):
             NMR_SemiA_sphere(t_array=bad_arr)
 
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         NMR_SemiA_sphere(fluid="invalid_fluid")
 
     # Package import resolves mag_sat cleanly
