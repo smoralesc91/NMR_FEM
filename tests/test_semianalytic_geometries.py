@@ -346,7 +346,7 @@ def test_validation_standalone_and_package_imports():
                 fn(t_array=bad_arr)
         with pytest.raises(ValueError):
             fn(return_data="invalid")
-        with pytest.raises(AssertionError):
+        with pytest.raises(ValueError):
             fn(fluid="invalid_fluid")
 
     with pytest.raises(ValueError):
