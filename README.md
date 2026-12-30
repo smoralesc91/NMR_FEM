@@ -23,6 +23,9 @@ NMR_FEM/
 │   ├── ND_BT_FENICSX.py         # Optimized dimensionless FEM solver (FEniCSx / PETSc)
 │   ├── ND_BT_FENICSX_ALL.py     # Optimized FEniCSx solver with radial profile extraction
 │   ├── ND_FEM_NMR.py            # Optimized dimensionless FEM solver (legacy dolfin / PETSc)
+│   ├── SemiA_Cube_NMR.py        # Dimensional Brownstein–Tarr 3D cubic pore solver
+│   ├── SemiA_Cylinder_NMR.py    # Dimensional Brownstein–Tarr cylindrical pore solver
+│   ├── SemiA_Plane_NMR.py       # Dimensional Brownstein–Tarr planar-slit pore solver
 │   ├── SemiA_Sphere_NMR.py      # Dimensional Brownstein–Tarr spherical solver + M(r, t)
 │   ├── SemiA_Sphere_NMR_dimensionless.py  # Dimensionless Brownstein–Tarr spherical solver
 │   ├── Spectral_FEM_NMR.py      # Normalized spectral eigenvalue FEM solver (legacy dolfin)
@@ -54,8 +57,11 @@ NMR_FEM/
 | Module | Backend | Purpose |
 | :--- | :--- | :--- |
 | `Conv_NMR.py` | NumPy / SciPy | Conventional mono-exponential $T_2^*$ decay (`NMR_Conventional`) and time integral |
-| `SemiA_Sphere_NMR.py` | NumPy / SciPy / mpmath | Dimensional Brownstein–Tarr spherical pore solution & spatial profile `M(r, t)` |
-| `SemiA_Sphere_NMR_dimensionless.py` | NumPy / SciPy / mpmath | Dimensionless Brownstein–Tarr solver supporting explicit `tau_array` grids |
+| `SemiA_Cube_NMR.py` | NumPy / SciPy | Dimensional Brownstein–Tarr 3D cubic pore solution, `cj_cube_1d`, & spatial profiles |
+| `SemiA_Cylinder_NMR.py` | NumPy / SciPy | Dimensional Brownstein–Tarr cylindrical pore solution & radial profile `M(r, t)` |
+| `SemiA_Plane_NMR.py` | NumPy / SciPy | Dimensional Brownstein–Tarr planar-slit pore solution & profile `M(x, t)` |
+| `SemiA_Sphere_NMR.py` | NumPy / SciPy | Dimensional Brownstein–Tarr spherical pore solution & spatial profile `M(r, t)` |
+| `SemiA_Sphere_NMR_dimensionless.py` | NumPy / SciPy | Dimensionless Brownstein–Tarr solver supporting explicit `tau_array` grids, direct `(phi_R, alpha/kappa)` inputs, and `μ(φ, τ)` profiles |
 | `FEM_NMR.py` | Legacy FEniCS (`dolfin`) | Dimensional 1D radial $r^2$-weighted Backward Euler FEM solver |
 | `ND_FEM_NMR.py` | Legacy FEniCS (`dolfin`) + PETSc | High-speed dimensionless FEM solver (`BT_fenics_decay`) with LU pre-factorization |
 | `Spectral_FEM_NMR.py` | Legacy FEniCS (`dolfin`) + SciPy | Normalized-domain spectral FEM solver (`BT_fenics_decay_spectral`), exact in time |
@@ -122,7 +128,7 @@ conda activate nmr-fem-fenicsx
 pytest -v tests/
 ```
 
-- `tests/test_analytic_and_conv.py` and `tests/test_functions_and_ilt.py` run without FEniCS.
+- `tests/test_analytic_and_conv.py`, `tests/test_semianalytic_geometries.py`, and `tests/test_functions_and_ilt.py` run without FEniCS.
 - `tests/test_fem_validation.py` automatically skips legacy FEniCS or FEniCSx tests if `dolfin` / `dolfinx` is not installed in the active environment.
 
 ---
