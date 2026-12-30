@@ -16,6 +16,10 @@ The repository includes:
 NMR_FEM/
 ├── Codes/                       # Reusable Python modules (flat imports for Colab compatibility)
 │   ├── __init__.py
+│   ├── BT_3D_T1_fenics.py       # 3D scalar Brownstein–Tarr T1 recovery solver (legacy dolfin)
+│   ├── BT_3D_T1_fenicsx.py      # 3D scalar Brownstein–Tarr T1 recovery solver (FEniCSx / PETSc)
+│   ├── BT_3D_T2_fenics.py       # 3D scalar Brownstein–Tarr T2 decay solver (legacy dolfin)
+│   ├── BT_3D_T2_fenicsx.py      # 3D scalar Brownstein–Tarr T2 decay solver (FEniCSx / PETSc)
 │   ├── Conv_NMR.py              # Conventional fast-diffusion mono-exponential model
 │   ├── FEM_NMR.py               # Dimensional 1D radial FEM solver (legacy dolfin)
 │   ├── Functions_NMR.py         # Physics helpers, error metrics, plotting, CSV export
@@ -23,6 +27,9 @@ NMR_FEM/
 │   ├── ND_BT_FENICSX.py         # Optimized dimensionless FEM solver (FEniCSx / PETSc)
 │   ├── ND_BT_FENICSX_ALL.py     # Optimized FEniCSx solver with radial profile extraction
 │   ├── ND_FEM_NMR.py            # Optimized dimensionless FEM solver (legacy dolfin / PETSc)
+│   ├── SemiA_Cube_NMR.py        # Dimensional Brownstein–Tarr 3D cubic pore solver
+│   ├── SemiA_Cylinder_NMR.py    # Dimensional Brownstein–Tarr cylindrical pore solver
+│   ├── SemiA_Plane_NMR.py       # Dimensional Brownstein–Tarr planar-slit pore solver
 │   ├── SemiA_Sphere_NMR.py      # Dimensional Brownstein–Tarr spherical solver + M(r, t)
 │   ├── SemiA_Sphere_NMR_dimensionless.py  # Dimensionless Brownstein–Tarr spherical solver
 │   ├── Spectral_FEM_NMR.py      # Normalized spectral eigenvalue FEM solver (legacy dolfin)
@@ -54,13 +61,20 @@ NMR_FEM/
 | Module | Backend | Purpose |
 | :--- | :--- | :--- |
 | `Conv_NMR.py` | NumPy / SciPy | Conventional mono-exponential $T_2^*$ decay (`NMR_Conventional`) and time integral |
-| `SemiA_Sphere_NMR.py` | NumPy / SciPy / mpmath | Dimensional Brownstein–Tarr spherical pore solution & spatial profile `M(r, t)` |
-| `SemiA_Sphere_NMR_dimensionless.py` | NumPy / SciPy / mpmath | Dimensionless Brownstein–Tarr solver supporting explicit `tau_array` grids |
+| `SemiA_Cube_NMR.py` | NumPy / SciPy | Dimensional Brownstein–Tarr 3D cubic pore solution, `cj_cube_1d`, & spatial profiles |
+| `SemiA_Cylinder_NMR.py` | NumPy / SciPy | Dimensional Brownstein–Tarr cylindrical pore solution & radial profile `M(r, t)` |
+| `SemiA_Plane_NMR.py` | NumPy / SciPy | Dimensional Brownstein–Tarr planar-slit pore solution & profile `M(x, t)` |
+| `SemiA_Sphere_NMR.py` | NumPy / SciPy | Dimensional Brownstein–Tarr spherical pore solution & spatial profile `M(r, t)` |
+| `SemiA_Sphere_NMR_dimensionless.py` | NumPy / SciPy | Dimensionless Brownstein–Tarr solver supporting explicit `tau_array` grids, direct `(phi_R, alpha/kappa)` inputs, and `μ(φ, τ)` profiles |
 | `FEM_NMR.py` | Legacy FEniCS (`dolfin`) | Dimensional 1D radial $r^2$-weighted Backward Euler FEM solver |
 | `ND_FEM_NMR.py` | Legacy FEniCS (`dolfin`) + PETSc | High-speed dimensionless FEM solver (`BT_fenics_decay`) with LU pre-factorization |
 | `Spectral_FEM_NMR.py` | Legacy FEniCS (`dolfin`) + SciPy | Normalized-domain spectral FEM solver (`BT_fenics_decay_spectral`), exact in time |
 | `ND_BT_FENICSX.py` | FEniCSx (`dolfinx`) + PETSc | High-speed dimensionless FEM solver (`BT_fenicsx_decay`) for Bayesian workflows |
 | `ND_BT_FENICSX_ALL.py` | FEniCSx (`dolfinx`) + PETSc | Pre-assembled FEniCSx solver with spatial profiles and text export |
+| `BT_3D_T2_fenics.py` | Legacy FEniCS (`dolfin`) + PETSc | 3D scalar Brownstein–Tarr $T_2$ Backward Euler solver with `.xdmf`/`.msh`/`.xml` loaders |
+| `BT_3D_T1_fenics.py` | Legacy FEniCS (`dolfin`) + PETSc | 3D scalar Brownstein–Tarr $T_1$ recovery (IR/SR) Backward Euler solver with `.xdmf`/`.msh`/`.xml` loaders |
+| `BT_3D_T2_fenicsx.py` | FEniCSx (`dolfinx`) + PETSc | 3D scalar Brownstein–Tarr $T_2$ Backward Euler solver with `.xdmf`/`.msh`/`.xml` loaders |
+| `BT_3D_T1_fenicsx.py` | FEniCSx (`dolfinx`) + PETSc | 3D scalar Brownstein–Tarr $T_1$ recovery (IR/SR) Backward Euler solver with `.xdmf`/`.msh`/`.xml` loaders |
 | `ILT.py` | NumPy / SciPy | Regularized NNLS / LDP numerical Inverse Laplace Transform (`ilt`, `ldp`) |
 | `pytwalk.py` | NumPy / Matplotlib | Self-adjusting *t-walk* MCMC sampler (NumPy 2.x compatible) |
 | `Functions_NMR.py` | NumPy / SciPy / Pandas / Matplotlib | `mag_sat` (Curie law using $\hbar$), `SV_ratio_analytical`, `BrownsteinTarr_number`, `compute_error_metrics`, peak finding, plotting, lazy `openturns` KDE and `dolfin` mesh stats |
@@ -72,6 +86,7 @@ NMR_FEM/
 - **`analytic/`**
   - `NMR_Analytic_solutions_Rev2.0.ipynb` — Sphere, plane, cube, and cylinder Brownstein–Tarr solutions validated against Ögren et al. (2019) and fast/slow diffusion limits.
 - **`forward_fem/`**
+  - `BT_3D_T1_T2_Validation_Geometries.ipynb` — 3D validation of $T_2$ and $T_1$ (IR/SR) solvers across plane, cube (`.xdmf`), cylinder, sphere, and a synthetic porous-medium REV (`.xml` + `_facet_region.xml`).
   - `RMN_Bloch_Torrey_Acoplado_Adimensional.ipynb` — Coupled 3D rotating-frame Bloch–Torrey solver (90° RF pulse + FID).
   - `BT_fenics_optimizacion.ipynb` — Solver benchmarks comparing baseline, pre-assembled, PETSc `ULTRA`, and spectral eigenvalue formulations.
   - `FEM_NvsCvsA_ver1_1.ipynb`, `pore_scale_ND_NMR_FEM.ipynb`, `pore_scale_NMR_forward.ipynb`, `2p25-10um_3p5um-0p5_8um-0p5.ipynb`, `FW_model_rev1.ipynb`.
@@ -122,8 +137,9 @@ conda activate nmr-fem-fenicsx
 pytest -v tests/
 ```
 
-- `tests/test_analytic_and_conv.py` and `tests/test_functions_and_ilt.py` run without FEniCS.
+- `tests/test_analytic_and_conv.py`, `tests/test_semianalytic_geometries.py`, and `tests/test_functions_and_ilt.py` run without FEniCS.
 - `tests/test_fem_validation.py` automatically skips legacy FEniCS or FEniCSx tests if `dolfin` / `dolfinx` is not installed in the active environment.
+- `tests/test_fem_3d_validation.py` runs pure-Python XML/XDMF parser and export tests unconditionally and automatically skips `dolfin` / `dolfinx` 3D cube validations when those backends are absent.
 
 ---
 
